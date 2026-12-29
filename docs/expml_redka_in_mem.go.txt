@@ -1,0 +1,66 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/nalgeon/redka"
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	// DSN для SQLite в памяти.
+	// cache=shared позволяет нескольким соединениям видеть одну и ту же in-memory БД.
+	// Формат: sqlite://file::memory:?cache=shared
+	dsn := "sqlite://file::memory:?cache=shared"
+
+	// Адрес, на котором будет слушать RESP-сервер.
+	addr := ":6380"
+
+	// StartAsync запускает сервер в фоне и возвращает канал готовности и сам сервер.
+	ready, srv, err := redka.StartAsync(addr, dsn)
+	if err != nil {
+		log.Fatalf("failed to start redka: %v", err)
+	}
+
+	// Ждём, пока сервер будет готов принимать соединения.
+	<-ready
+	fmt.Printf("Redka (in-memory) listening on %s\n", addr)
+
+	// Пример подключения с помощью go-redis.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     "localhost:6380",
+		Protocol: 2, // RESP2, Redka поддерживает и RESP3
+	})
+	defer rdb.Close()
+
+	ctx := context.Background()
+
+	// Проверка соединения.
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatalf("ping failed: %v", err)
+	}
+
+	// Запись и чтение строки.
+	if err := rdb.Set(ctx, "greeting", "hello redka", time.Minute).Err(); err != nil {
+		log.Fatalf("set failed: %v", err)
+	}
+	val, err := rdb.Get(ctx, "greeting").Result()
+	if err != nil {
+		log.Fatalf("get failed: %v", err)
+	}
+	fmt.Println("greeting =", val)
+
+	// Работа с хешем (пример).
+	if err := rdb.HSet(ctx, "user:1", "name", "alice", "age", "30").Err(); err != nil {
+		log.Fatalf("hset failed: %v", err)
+	}
+	user, _ := rdb.HGetAll(ctx, "user:1").Result()
+	fmt.Println("user:1 =", user)
+
+	// Даём серверу поработать немного и корректно завершаем.
+	time.Sleep(2 * time.Second)
+	srv.WaitForShutdown()
+}
